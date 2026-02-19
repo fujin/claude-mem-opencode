@@ -6,10 +6,8 @@
 import { WorkerClient } from './worker-client.js'
 import { EventListeners } from './event-listeners.js'
 import { ContextInjector } from './context-injector.js'
-import { SessionMapper } from './session-mapper.js'
 import { ProjectNameExtractor } from './utils/project-name.js'
-import { PrivacyTagStripper } from './utils/privacy.js'
-import { Logger, LogLevel } from './utils/logger.js'
+import { Logger } from './utils/logger.js'
 
 export class ClaudeMemIntegration {
   private workerClient: WorkerClient
@@ -21,11 +19,7 @@ export class ClaudeMemIntegration {
   private memoryAvailable: boolean = false
 
   constructor(workerUrl: string = 'http://localhost:37777') {
-    this.workerClient = new WorkerClient(
-      workerUrl.includes('localhost') ?
-        parseInt(workerUrl.split(':')[1] || '37777') :
-        37777
-    )
+    this.workerClient = new WorkerClient(workerUrl)
     this.eventListeners = new EventListeners(this.workerClient)
     this.contextInjector = new ContextInjector(this.workerClient)
     this.projectNameExtractor = new ProjectNameExtractor()
@@ -37,13 +31,13 @@ export class ClaudeMemIntegration {
    */
   async initialize(): Promise<void> {
     if (this.initialized) {
-      console.log('[CLAUDE_MEM] Integration already initialized')
+      this.logger.debug('Integration already initialized')
       return
     }
 
     try {
-      console.log('[CLAUDE_MEM] Initializing claude-mem integration...')
-      console.log(`[CLAUDE_MEM] Worker port: ${this.workerClient.getPort() || '37777'}`)
+      this.logger.debug('Initializing claude-mem integration')
+      this.logger.debug(`Worker port: ${this.workerClient.getPort() || '37777'}`)
 
       const ready = await this.workerClient.waitForReady(30000)
 
@@ -51,17 +45,17 @@ export class ClaudeMemIntegration {
         throw new Error('Worker service not ready after 30s. Is worker running?')
       }
 
-      console.log('[CLAUDE_MEM] Worker service is ready')
+      this.logger.debug('Worker service is ready')
 
       await this.eventListeners.initialize()
       
       this.initialized = true
       this.memoryAvailable = true
-      console.log('[CLAUDE_MEM] Integration initialized successfully')
-      console.log('[CLAUDE_MEM] Project:', this.projectNameExtractor.getCurrentProject())
+      this.logger.debug('Integration initialized successfully')
+      this.logger.debug(`Project: ${this.projectNameExtractor.getCurrentProject()}`)
     } catch (error) {
-      console.error('[CLAUDE_MEM] Initialization failed:', error)
-      console.warn('[CLAUDE_MEM] Continuing anyway, but expect potential issues')
+      this.logger.error('Initialization failed', error)
+      this.logger.warn('Continuing anyway, but expect potential issues')
       this.memoryAvailable = false
     }
   }
@@ -82,8 +76,23 @@ export class ClaudeMemIntegration {
       initialized: this.initialized,
       workerReady,
       currentProject: this.projectNameExtractor.getCurrentProject(),
-      workerUrl: `http://localhost:${this.workerClient.getPort() || '37777'}`
+      workerUrl: this.workerClient.getWorkerUrl()
     }
+  }
+
+  /**
+   * Forward plugin events to listeners when Bus API is unavailable
+   */
+  async handlePluginEvent(event: any): Promise<void> {
+    if (!this.memoryAvailable) {
+      return
+    }
+
+    if (this.eventListeners.isUsingBusSubscriptions()) {
+      return
+    }
+
+    await this.eventListeners.handleEvent(event)
   }
 
   /**

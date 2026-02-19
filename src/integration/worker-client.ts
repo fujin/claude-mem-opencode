@@ -3,6 +3,8 @@
  * Handles all communication with worker service on localhost:37777
  */
 
+import { Logger } from './utils/logger.js'
+
 export interface InitSessionRequest {
   contentSessionId: string
   project: string
@@ -17,11 +19,18 @@ export interface InitSessionResponse {
 }
 
 export interface ObservationRequest {
-  sessionDbId: number
-  promptNumber: number
-  toolName: string
-  toolInput: any
-  toolOutput: string
+  contentSessionId?: string
+  tool_name?: string
+  tool_input?: any
+  tool_response?: string
+
+  // Backward-compatible aliases
+  sessionDbId?: number
+  promptNumber?: number
+  toolName?: string
+  toolInput?: any
+  toolOutput?: string
+
   cwd: string
   timestamp: number
 }
@@ -29,6 +38,7 @@ export interface ObservationRequest {
 export class WorkerClient {
   private baseUrl: string
   private timeout: number = 30000
+  private logger: Logger = new Logger('WORKER_CLIENT')
 
   constructor(portOrUrl: number | string = 37777) {
     if (typeof portOrUrl === 'string') {
@@ -64,7 +74,7 @@ export class WorkerClient {
       const data = await response.json()
       return data
     } catch (error) {
-      console.log('[WORKER_CLIENT] Health check failed:', error)
+      this.logger.debug('Health check failed', error)
       return { status: 'error', version: 'unknown' }
     }
   }
@@ -124,10 +134,22 @@ export class WorkerClient {
    * Add an observation (tool usage) to a session
    */
   async addObservation(request: ObservationRequest): Promise<void> {
+    const payload = {
+      contentSessionId: request.contentSessionId,
+      tool_name: request.tool_name ?? request.toolName,
+      tool_input: request.tool_input ?? request.toolInput,
+      tool_response: request.tool_response ?? request.toolOutput,
+      cwd: request.cwd
+    }
+
+    if (!payload.contentSessionId) {
+      throw new Error('Observation add failed: missing contentSessionId')
+    }
+
     const response = await fetch(`${this.baseUrl}/api/sessions/observations`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(request),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(this.timeout)
     })
 
@@ -178,11 +200,15 @@ export class WorkerClient {
     project?: string
   }): Promise<any> {
     const params = new URLSearchParams({
-      q: query,
-      limit: String(options?.limit ?? 10)
+      query,
+      limit: String(options?.limit ?? 10),
+      format: 'json'
     })
 
-    if (options?.type) params.append('type', options.type)
+    if (options?.type && options.type !== 'all') {
+      params.append('obs_type', options.type)
+    }
+
     if (options?.project) params.append('project', options.project)
 
     const response = await fetch(`${this.baseUrl}/api/search?${params}`, {

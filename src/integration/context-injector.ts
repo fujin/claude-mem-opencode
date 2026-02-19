@@ -4,14 +4,17 @@
 
 import { WorkerClient } from './worker-client.js'
 import { ProjectNameExtractor } from './utils/project-name.js'
+import { Logger } from './utils/logger.js'
 
 export class ContextInjector {
   private workerClient: WorkerClient
   private projectNameExtractor: ProjectNameExtractor
+  private logger: Logger
 
   constructor(workerClient: WorkerClient) {
     this.workerClient = workerClient
     this.projectNameExtractor = new ProjectNameExtractor()
+    this.logger = new Logger('CONTEXT_INJECTOR')
   }
 
   /**
@@ -23,15 +26,15 @@ export class ContextInjector {
       const context = await this.workerClient.getProjectContext(project)
 
       if (!context || !context.trim()) {
-        console.log(`[CONTEXT_INJECTOR] No memory context available for project: ${project}`)
+        this.logger.debug(`No memory context available for project: ${project}`)
         return ''
       }
 
-      console.log(`[CONTEXT_INJECTOR] Injected memory context for project: ${project} (${context.length} chars)`)
+      this.logger.debug(`Injected memory context for project: ${project} (${context.length} chars)`)
 
       return context
     } catch (error) {
-      console.warn(`[CONTEXT_INJECTOR] Failed to inject memory context for project: ${project}`, error)
+      this.logger.warn(`Failed to inject memory context for project: ${project}`, error)
       return ''
     }
   }

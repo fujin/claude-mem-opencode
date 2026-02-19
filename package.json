@@ -10,7 +10,7 @@
       "types": "./dist/bundle/index.d.ts"
     },
     "./bundle": {
-      "import": "./dist/bundle/opencode-mem.js"
+      "import": "./dist/bundle/claude-mem-opencode.js"
     },
     "./plugin": {
       "import": "./dist/plugin.js",

@@ -96,11 +96,10 @@ describe('WorkerClient', () => {
   describe('addObservation', () => {
     it('should add observation', async () => {
       const result = await client.addObservation({
-        sessionDbId: 1,
-        promptNumber: 1,
-        toolName: 'bash',
-        toolInput: { command: 'test' },
-        toolOutput: 'output',
+        contentSessionId: 'test-session',
+        tool_name: 'bash',
+        tool_input: { command: 'test' },
+        tool_response: 'output',
         cwd: '/test',
         timestamp: Date.now()
       })

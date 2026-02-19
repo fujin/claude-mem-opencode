@@ -1,26 +1,77 @@
 import { createRequire } from "node:module";
-var __create = Object.create;
-var __getProtoOf = Object.getPrototypeOf;
-var __defProp = Object.defineProperty;
-var __getOwnPropNames = Object.getOwnPropertyNames;
-var __hasOwnProp = Object.prototype.hasOwnProperty;
-var __toESM = (mod, isNodeMode, target) => {
-  target = mod != null ? __create(__getProtoOf(mod)) : {};
-  const to = isNodeMode || !mod || !mod.__esModule ? __defProp(target, "default", { value: mod, enumerable: true }) : target;
-  for (let key of __getOwnPropNames(mod))
-    if (!__hasOwnProp.call(to, key))
-      __defProp(to, key, {
-        get: () => mod[key],
-        enumerable: true
-      });
-  return to;
-};
 var __require = /* @__PURE__ */ createRequire(import.meta.url);
+
+// src/integration/utils/logger.ts
+var LogLevel;
+((LogLevel2) => {
+  LogLevel2[LogLevel2["DEBUG"] = 0] = "DEBUG";
+  LogLevel2[LogLevel2["INFO"] = 1] = "INFO";
+  LogLevel2[LogLevel2["WARN"] = 2] = "WARN";
+  LogLevel2[LogLevel2["ERROR"] = 3] = "ERROR";
+})(LogLevel ||= {});
+function parseLogLevel(level) {
+  switch (level.toUpperCase()) {
+    case "DEBUG":
+      return 0 /* DEBUG */;
+    case "INFO":
+      return 1 /* INFO */;
+    case "WARN":
+      return 2 /* WARN */;
+    case "ERROR":
+      return 3 /* ERROR */;
+    default:
+      return 3 /* ERROR */;
+  }
+}
+function resolveDefaultLogLevel() {
+  const configured = process.env.CLAUDE_MEM_OPENCODE_LOG_LEVEL;
+  if (configured) {
+    return parseLogLevel(configured);
+  }
+  const debug = process.env.CLAUDE_MEM_OPENCODE_DEBUG;
+  if (debug === "1" || debug === "true") {
+    return 0 /* DEBUG */;
+  }
+  return 3 /* ERROR */;
+}
+
+class Logger {
+  context;
+  minLevel;
+  constructor(context, minLevel) {
+    this.context = context;
+    this.minLevel = minLevel ?? resolveDefaultLogLevel();
+  }
+  shouldLog(level) {
+    return level >= this.minLevel;
+  }
+  debug(message, ...args) {
+    if (this.shouldLog(0 /* DEBUG */)) {
+      console.log(`[${this.context}] [DEBUG] ${message}`, ...args);
+    }
+  }
+  info(message, ...args) {
+    if (this.shouldLog(1 /* INFO */)) {
+      console.log(`[${this.context}] [INFO] ${message}`, ...args);
+    }
+  }
+  warn(message, ...args) {
+    if (this.shouldLog(2 /* WARN */)) {
+      console.warn(`[${this.context}] [WARN] ${message}`, ...args);
+    }
+  }
+  error(message, ...args) {
+    if (this.shouldLog(3 /* ERROR */)) {
+      console.error(`[${this.context}] [ERROR] ${message}`, ...args);
+    }
+  }
+}
 
 // src/integration/worker-client.ts
 class WorkerClient {
   baseUrl;
   timeout = 30000;
+  logger = new Logger("WORKER_CLIENT");
   constructor(portOrUrl = 37777) {
     if (typeof portOrUrl === "string") {
       this.baseUrl = portOrUrl;
@@ -43,7 +94,7 @@ class WorkerClient {
       const data = await response.json();
       return data;
     } catch (error) {
-      console.log("[WORKER_CLIENT] Health check failed:", error);
+      this.logger.debug("Health check failed", error);
       return { status: "error", version: "unknown" };
     }
   }
@@ -82,10 +133,20 @@ class WorkerClient {
     return response.json();
   }
   async addObservation(request) {
+    const payload = {
+      contentSessionId: request.contentSessionId,
+      tool_name: request.tool_name ?? request.toolName,
+      tool_input: request.tool_input ?? request.toolInput,
+      tool_response: request.tool_response ?? request.toolOutput,
+      cwd: request.cwd
+    };
+    if (!payload.contentSessionId) {
+      throw new Error("Observation add failed: missing contentSessionId");
+    }
     const response = await fetch(`${this.baseUrl}/api/sessions/observations`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(request),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(this.timeout)
     });
     if (!response.ok) {
@@ -113,11 +174,13 @@ class WorkerClient {
   }
   async search(query, options) {
     const params = new URLSearchParams({
-      q: query,
-      limit: String(options?.limit ?? 10)
+      query,
+      limit: String(options?.limit ?? 10),
+      format: "json"
     });
-    if (options?.type)
-      params.append("type", options.type);
+    if (options?.type && options.type !== "all") {
+      params.append("obs_type", options.type);
+    }
     if (options?.project)
       params.append("project", options.project);
     const response = await fetch(`${this.baseUrl}/api/search?${params}`, {
@@ -160,9 +223,10 @@ class WorkerClient {
 // src/integration/session-mapper.ts
 class SessionMapper {
   mapping = new Map;
+  logger = new Logger("SESSION_MAPPER");
   mapOpenCodeToClaudeMem(openCodeSessionId, claudeMemSessionId) {
     this.mapping.set(openCodeSessionId, claudeMemSessionId);
-    console.log(`[SESSION_MAPPER] Mapped ${openCodeSessionId} → ${claudeMemSessionId}`);
+    this.logger.debug(`Mapped ${openCodeSessionId} -> ${claudeMemSessionId}`);
   }
   getClaudeMemSessionId(openCodeSessionId) {
     return this.mapping.get(openCodeSessionId);
@@ -177,7 +241,7 @@ class SessionMapper {
   }
   unmapSession(openCodeSessionId) {
     this.mapping.delete(openCodeSessionId);
-    console.log(`[SESSION_MAPPER] Unmapped ${openCodeSessionId}`);
+    this.logger.debug(`Unmapped ${openCodeSessionId}`);
   }
   getAllMappings() {
     return new Map(this.mapping);
@@ -190,7 +254,7 @@ class SessionMapper {
   }
   clear() {
     this.mapping.clear();
-    console.log("[SESSION_MAPPER] Cleared all mappings");
+    this.logger.debug("Cleared all mappings");
   }
 }
 
@@ -254,6 +318,7 @@ class PrivacyTagStripper {
 }
 
 // src/integration/event-listeners.ts
+var moduleLogger = new Logger("EVENT_LISTENERS");
 var Bus = null;
 var Session = null;
 var MessageV2 = null;
@@ -264,7 +329,7 @@ try {
   Session = sessionModule.Session;
   MessageV2 = sessionModule.MessageV2;
 } catch (error) {
-  console.log("[EVENT_LISTENERS] OpenCode APIs not available - running in standalone mode");
+  moduleLogger.debug("OpenCode APIs not available - running in standalone mode");
 }
 
 class EventListeners {
@@ -272,30 +337,58 @@ class EventListeners {
   sessionMapper;
   projectNameExtractor;
   privacyStripper;
+  logger;
   promptNumberTracker = new Map;
+  usingBusSubscriptions = false;
+  processedToolParts = new Set;
   constructor(workerClient) {
     this.workerClient = workerClient;
     this.sessionMapper = new SessionMapper;
     this.projectNameExtractor = new ProjectNameExtractor;
     this.privacyStripper = new PrivacyTagStripper;
+    this.logger = new Logger("EVENT_LISTENERS");
   }
   async initialize() {
     if (!Bus || !Session || !MessageV2) {
-      console.log("[EVENT_LISTENERS] OpenCode APIs not available - event listeners will be initialized via manual calls");
+      this.logger.debug("OpenCode APIs not available - event listeners will be initialized via manual calls");
       return;
     }
-    console.log("[EVENT_LISTENERS] Initializing OpenCode event listeners...");
+    this.logger.debug("Initializing OpenCode event listeners");
     Bus.subscribe(Session.Event.Created, this.handleSessionCreated.bind(this));
     Bus.subscribe(MessageV2.Event.PartUpdated, this.handleMessagePartUpdated.bind(this));
     Bus.subscribe(Session.Event.Updated, this.handleSessionUpdated.bind(this));
-    console.log("[EVENT_LISTENERS] Subscribed to OpenCode Bus events");
+    this.usingBusSubscriptions = true;
+    this.logger.debug("Subscribed to OpenCode Bus events");
+  }
+  isUsingBusSubscriptions() {
+    return this.usingBusSubscriptions;
+  }
+  async handleEvent(event) {
+    const eventType = event?.type;
+    if (!eventType) {
+      return;
+    }
+    if (eventType === "session.created") {
+      await this.handleSessionCreated(event);
+      return;
+    }
+    if (eventType === "message.part.updated") {
+      await this.handleMessagePartUpdated(event);
+      return;
+    }
+    if (eventType === "session.updated") {
+      await this.handleSessionUpdated(event);
+    }
   }
   async handleSessionCreated(event) {
-    const { info } = event.properties;
+    const info = event?.properties?.info ?? event?.info;
+    if (!info?.id || !info?.directory) {
+      return;
+    }
     const project = this.projectNameExtractor.extract(info.directory);
     const openCodeSessionId = info.id;
     const title = info.title || "New session";
-    console.log(`[EVENT_LISTENERS] Session created: ${openCodeSessionId}`);
+    this.logger.debug(`Session created: ${openCodeSessionId}`);
     try {
       const response = await this.workerClient.initSession({
         contentSessionId: openCodeSessionId,
@@ -303,71 +396,106 @@ class EventListeners {
         prompt: title
       });
       if (response.skipped) {
-        console.log(`[EVENT_LISTENERS] Session marked as private: ${openCodeSessionId}`);
-        console.log(`[EVENT_LISTENERS] Reason: ${response.reason}`);
+        this.logger.debug(`Session marked as private: ${openCodeSessionId}`);
+        this.logger.debug(`Reason: ${response.reason}`);
         return;
       }
       this.sessionMapper.mapOpenCodeToClaudeMem(openCodeSessionId, response.sessionDbId);
       this.promptNumberTracker.set(openCodeSessionId, response.promptNumber);
-      console.log(`[EVENT_LISTENERS] Mapped ${openCodeSessionId} → ${response.sessionDbId}`);
-      console.log(`[EVENT_LISTENERS] Project: ${project}, Prompt #${response.promptNumber}`);
+      this.logger.debug(`Mapped ${openCodeSessionId} -> ${response.sessionDbId}`);
+      this.logger.debug(`Project: ${project}, Prompt #${response.promptNumber}`);
     } catch (error) {
-      console.error(`[EVENT_LISTENERS] Failed to initialize session ${openCodeSessionId}:`, error);
+      this.logger.error(`Failed to initialize session ${openCodeSessionId}`, error);
     }
   }
   async handleMessagePartUpdated(event) {
-    const { part } = event.properties;
-    if (part.type !== "tool_call") {
+    const part = event?.properties?.part ?? event?.part;
+    if (!part) {
       return;
     }
-    const toolName = part.name;
-    const toolArgs = part.args;
-    const toolResult = part.result || "";
-    const sessionId = part.sessionID;
-    const cwd = part.cwd || process.cwd();
+    let toolName;
+    let toolArgs = {};
+    let toolResult = "";
+    let sessionId;
+    let cwd = process.cwd();
+    if (part.type === "tool_call") {
+      toolName = part.name;
+      toolArgs = part.args;
+      const toolResultRaw = part.result ?? "";
+      toolResult = typeof toolResultRaw === "string" ? toolResultRaw : JSON.stringify(toolResultRaw);
+      sessionId = part.sessionID || part.sessionId;
+      cwd = part.cwd || process.cwd();
+    } else if (part.type === "tool") {
+      const status = part.state?.status;
+      if (status !== "completed" && status !== "error") {
+        return;
+      }
+      const dedupeKey = `${part.id}:${status}`;
+      if (this.processedToolParts.has(dedupeKey)) {
+        return;
+      }
+      this.processedToolParts.add(dedupeKey);
+      if (this.processedToolParts.size > 5000) {
+        this.processedToolParts.clear();
+      }
+      toolName = part.tool;
+      toolArgs = part.state?.input ?? {};
+      toolResult = status === "completed" ? String(part.state?.output ?? "") : String(part.state?.error ?? "");
+      sessionId = part.sessionID || part.sessionId;
+      const metadataCwd = part.metadata?.cwd;
+      if (typeof metadataCwd === "string" && metadataCwd) {
+        cwd = metadataCwd;
+      }
+    } else {
+      return;
+    }
+    if (!sessionId || !toolName) {
+      return;
+    }
     const claudeMemSessionId = this.sessionMapper.getClaudeMemSessionId(sessionId);
     if (!claudeMemSessionId) {
-      console.log(`[EVENT_LISTENERS] No claude-mem session for: ${sessionId}`);
+      this.logger.debug(`No claude-mem session for: ${sessionId}`);
       return;
     }
-    const promptNumber = this.getPromptNumber(sessionId);
-    console.log(`[EVENT_LISTENERS] Tool usage: ${sessionId} - ${toolName}`);
+    this.logger.debug(`Tool usage: ${sessionId} - ${toolName}`);
     try {
       const strippedArgs = this.privacyStripper.stripFromJson(toolArgs);
       const strippedResult = this.privacyStripper.stripFromText(toolResult);
       await this.workerClient.addObservation({
-        sessionDbId: claudeMemSessionId,
-        promptNumber,
-        toolName,
-        toolInput: strippedArgs,
-        toolOutput: strippedResult,
+        contentSessionId: sessionId,
+        tool_name: toolName,
+        tool_input: strippedArgs,
+        tool_response: strippedResult,
         cwd,
         timestamp: Date.now()
       });
-      console.log(`[EVENT_LISTENERS] Added observation: ${claudeMemSessionId} - ${toolName}`);
+      this.logger.debug(`Added observation: ${claudeMemSessionId} - ${toolName}`);
     } catch (error) {
-      console.error(`[EVENT_LISTENERS] Failed to add observation:`, error);
+      this.logger.error("Failed to add observation", error);
     }
   }
   async handleSessionUpdated(event) {
-    const { info } = event.properties;
-    if (!info.time.archived) {
+    const info = event?.properties?.info ?? event?.info;
+    if (!info?.id) {
+      return;
+    }
+    if (!info?.time?.archived) {
       return;
     }
     const openCodeSessionId = info.id;
-    console.log(`[EVENT_LISTENERS] Session archived: ${openCodeSessionId}`);
+    this.logger.debug(`Session archived: ${openCodeSessionId}`);
     const claudeMemSessionId = this.sessionMapper.getClaudeMemSessionId(openCodeSessionId);
     if (!claudeMemSessionId) {
-      console.log(`[EVENT_LISTENERS] No claude-mem session for: ${openCodeSessionId}`);
+      this.logger.debug(`No claude-mem session for: ${openCodeSessionId}`);
       return;
     }
     try {
       await this.workerClient.completeSession(claudeMemSessionId);
-      console.log(`[EVENT_LISTENERS] Completed session: ${claudeMemSessionId}`);
+      this.logger.debug(`Completed session: ${claudeMemSessionId}`);
       this.sessionMapper.unmapSession(openCodeSessionId);
       this.promptNumberTracker.delete(openCodeSessionId);
     } catch (error) {
-      console.error(`[EVENT_LISTENERS] Failed to complete session:`, error);
+      this.logger.error("Failed to complete session", error);
     }
   }
   getPromptNumber(sessionId) {
@@ -383,21 +511,23 @@ class EventListeners {
 class ContextInjector {
   workerClient;
   projectNameExtractor;
+  logger;
   constructor(workerClient) {
     this.workerClient = workerClient;
     this.projectNameExtractor = new ProjectNameExtractor;
+    this.logger = new Logger("CONTEXT_INJECTOR");
   }
   async injectContext(project) {
     try {
       const context = await this.workerClient.getProjectContext(project);
       if (!context || !context.trim()) {
-        console.log(`[CONTEXT_INJECTOR] No memory context available for project: ${project}`);
+        this.logger.debug(`No memory context available for project: ${project}`);
         return "";
       }
-      console.log(`[CONTEXT_INJECTOR] Injected memory context for project: ${project} (${context.length} chars)`);
+      this.logger.debug(`Injected memory context for project: ${project} (${context.length} chars)`);
       return context;
     } catch (error) {
-      console.warn(`[CONTEXT_INJECTOR] Failed to inject memory context for project: ${project}`, error);
+      this.logger.warn(`Failed to inject memory context for project: ${project}`, error);
       return "";
     }
   }
@@ -415,34 +545,6 @@ ${context}
   }
 }
 
-// src/integration/utils/logger.ts
-var LogLevel;
-((LogLevel2) => {
-  LogLevel2[LogLevel2["DEBUG"] = 0] = "DEBUG";
-  LogLevel2[LogLevel2["INFO"] = 1] = "INFO";
-  LogLevel2[LogLevel2["WARN"] = 2] = "WARN";
-  LogLevel2[LogLevel2["ERROR"] = 3] = "ERROR";
-})(LogLevel ||= {});
-
-class Logger {
-  context;
-  constructor(context) {
-    this.context = context;
-  }
-  debug(message, ...args) {
-    console.log(`[${this.context}] [DEBUG] ${message}`, ...args);
-  }
-  info(message, ...args) {
-    console.log(`[${this.context}] [INFO] ${message}`, ...args);
-  }
-  warn(message, ...args) {
-    console.warn(`[${this.context}] [WARN] ${message}`, ...args);
-  }
-  error(message, ...args) {
-    console.error(`[${this.context}] [ERROR] ${message}`, ...args);
-  }
-}
-
 // src/integration/index.ts
 class ClaudeMemIntegration {
   workerClient;
@@ -453,7 +555,7 @@ class ClaudeMemIntegration {
   initialized = false;
   memoryAvailable = false;
   constructor(workerUrl = "http://localhost:37777") {
-    this.workerClient = new WorkerClient(workerUrl.includes("localhost") ? parseInt(workerUrl.split(":")[1] || "37777") : 37777);
+    this.workerClient = new WorkerClient(workerUrl);
     this.eventListeners = new EventListeners(this.workerClient);
     this.contextInjector = new ContextInjector(this.workerClient);
     this.projectNameExtractor = new ProjectNameExtractor;
@@ -461,25 +563,25 @@ class ClaudeMemIntegration {
   }
   async initialize() {
     if (this.initialized) {
-      console.log("[CLAUDE_MEM] Integration already initialized");
+      this.logger.debug("Integration already initialized");
       return;
     }
     try {
-      console.log("[CLAUDE_MEM] Initializing claude-mem integration...");
-      console.log(`[CLAUDE_MEM] Worker port: ${this.workerClient.getPort() || "37777"}`);
+      this.logger.debug("Initializing claude-mem integration");
+      this.logger.debug(`Worker port: ${this.workerClient.getPort() || "37777"}`);
       const ready = await this.workerClient.waitForReady(30000);
       if (!ready) {
         throw new Error("Worker service not ready after 30s. Is worker running?");
       }
-      console.log("[CLAUDE_MEM] Worker service is ready");
+      this.logger.debug("Worker service is ready");
       await this.eventListeners.initialize();
       this.initialized = true;
       this.memoryAvailable = true;
-      console.log("[CLAUDE_MEM] Integration initialized successfully");
-      console.log("[CLAUDE_MEM] Project:", this.projectNameExtractor.getCurrentProject());
+      this.logger.debug("Integration initialized successfully");
+      this.logger.debug(`Project: ${this.projectNameExtractor.getCurrentProject()}`);
     } catch (error) {
-      console.error("[CLAUDE_MEM] Initialization failed:", error);
-      console.warn("[CLAUDE_MEM] Continuing anyway, but expect potential issues");
+      this.logger.error("Initialization failed", error);
+      this.logger.warn("Continuing anyway, but expect potential issues");
       this.memoryAvailable = false;
     }
   }
@@ -489,8 +591,17 @@ class ClaudeMemIntegration {
       initialized: this.initialized,
       workerReady,
       currentProject: this.projectNameExtractor.getCurrentProject(),
-      workerUrl: `http://localhost:${this.workerClient.getPort() || "37777"}`
+      workerUrl: this.workerClient.getWorkerUrl()
     };
+  }
+  async handlePluginEvent(event) {
+    if (!this.memoryAvailable) {
+      return;
+    }
+    if (this.eventListeners.isUsingBusSubscriptions()) {
+      return;
+    }
+    await this.eventListeners.handleEvent(event);
   }
   async getProjectContext(project) {
     if (!this.memoryAvailable) {
