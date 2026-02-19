@@ -1,17 +1,19 @@
 import { ClaudeMemIntegration } from './integration/index.js';
+import { Logger } from './integration/utils/logger.js';
 export default async function plugin(input) {
-    console.log('[CLAUDE_MEM_OPENCODE] Plugin loaded');
+    const logger = new Logger('CLAUDE_MEM_OPENCODE');
+    logger.debug('Plugin loaded');
     const integration = new ClaudeMemIntegration();
     try {
         await integration.initialize();
-        console.log('[CLAUDE_MEM_OPENCODE] ✅ Integration initialized');
+        logger.debug('Integration initialized');
     }
     catch (error) {
-        console.error('[CLAUDE_MEM_OPENCODE] ❌ Initialization failed:', error);
+        logger.error('Initialization failed', error);
     }
     return {
         event: async ({ event }) => {
-            // Event handling done internally by EventListeners
+            await integration.handlePluginEvent(event);
         }
     };
 }

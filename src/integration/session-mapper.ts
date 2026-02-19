@@ -2,15 +2,18 @@
  * Map OpenCode session IDs to claude-mem session IDs
  */
 
+import { Logger } from './utils/logger.js'
+
 export class SessionMapper {
   private mapping: Map<string, number> = new Map()
+  private logger: Logger = new Logger('SESSION_MAPPER')
 
   /**
    * Map OpenCode session ID to claude-mem session ID
    */
   mapOpenCodeToClaudeMem(openCodeSessionId: string, claudeMemSessionId: number): void {
     this.mapping.set(openCodeSessionId, claudeMemSessionId)
-    console.log(`[SESSION_MAPPER] Mapped ${openCodeSessionId} → ${claudeMemSessionId}`)
+    this.logger.debug(`Mapped ${openCodeSessionId} -> ${claudeMemSessionId}`)
   }
 
   /**
@@ -37,7 +40,7 @@ export class SessionMapper {
    */
   unmapSession(openCodeSessionId: string): void {
     this.mapping.delete(openCodeSessionId)
-    console.log(`[SESSION_MAPPER] Unmapped ${openCodeSessionId}`)
+    this.logger.debug(`Unmapped ${openCodeSessionId}`)
   }
 
   /**
@@ -66,6 +69,6 @@ export class SessionMapper {
    */
   clear(): void {
     this.mapping.clear()
-    console.log('[SESSION_MAPPER] Cleared all mappings')
+    this.logger.debug('Cleared all mappings')
   }
 }
